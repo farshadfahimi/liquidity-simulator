@@ -518,6 +518,9 @@ with a leading path comment, and snake_case the filename.
   getTransactionReceipt, getCode, getBalance).
 - `rpc_provider.class.ts` → `RpcProvider` — viem-backed implementation.
 - `create_rpc_provider.factory.ts` → `createRpcProvider({ chain, rpcUrl })` — factory.
+- `rpc_rate_limit.util.ts` → `parseMaxRequestsPerSecond()` — maps the
+  configured plan (`free`, `unlimited`, a number) onto a
+  requests-per-second budget. See §6.24.
 
 ### 6.3 `app/core/providers/history/`
 - `history_provider.interface.ts` → `IHistoryProvider` —
@@ -2716,6 +2719,114 @@ Verification:
 - `pnpm test` ✓ — 25 files / 317 tests.
 - The changed `.vue` files compile cleanly with `@vue/compiler-sfc`
   (there is no `vue-tsc` in this repo): `ALL SFCs OK`.
+
+---
+
+### 6.24 Phase 12 — RPC request budget (free-plan pacing)
+
+Free public RPC endpoints accept roughly **one request per second**
+and reject anything faster (`429`s, transport-level errors). Paid
+and personal endpoints (Alchemy / Infura / a private node) are
+effectively unlimited. The app can't probe an endpoint to find out
+which it is, so the budget is configuration.
+
+#### The knob
+
+One environment variable, read once at boot:
+
+```
+NUXT_PUBLIC_RPC_MAX_REQUESTS_PER_SECOND=free
+```
+
+| value                          | requests / second |
+| ------------------------------ | ----------------- |
+| unset / empty                  | unlimited (default — unchanged behaviour) |
+| `free` / `public`              | 1 |
+| `unlimited` / `paid` / `off`  | unlimited |
+| a positive number              | that many |
+
+`free` is the interesting case: it is the "I'm on a public
+endpoint" scope, and it turns the app into a well-behaved client
+instead of a flood.
+
+The value reaches the browser through Nuxt's **public** runtime
+config, so the env var must be present when the dev server (or the
+build) starts — it is read once, at boot, by the client plugin.
+
+#### One place, all of them
+
+The budget is enforced **once**, in the provider's transport — not
+in the call sites:
+
+```
+app/core/shared/utils/rate_limiter.class.ts   → RateLimiter (pure gate)
+app/core/providers/rpc/rpc_provider.class.ts  → the one place it is applied
+app/core/providers/rpc/rpc_rate_limit.util.ts → parseMaxRequestsPerSecond()
+app/core/network/network_provider.class.ts    → threads the budget to each chain's provider
+app/plugins/core.client.ts                    → reads the env, once, at boot
+```
+
+`RpcProvider` hands viem's `http()` transport a `fetchFn` that
+waits for a slot before the request goes out:
+
+```ts
+const fetchFn = limiter.enabled
+  ? async (input, init) => {
+      await limiter.acquire();
+      return globalThis.fetch(input, init);
+    }
+  : undefined;
+```
+
+Because the gate sits on the transport's `fetch`, it covers:
+
+- **every** provider method — `readContract`, `multicall`,
+  `getBlock`, `getBlockNumber`, `getLogs`,
+  `getTransactionReceipt`, `getCode`, `getBalance` — and every
+  caller of them (adapters, use cases, the history provider);
+- viem's own **transport-level retries**;
+- the whole **fallback URL list** (one budget per provider, not
+  per endpoint — the limit belongs to the app, not to one URL).
+
+No call site knows about it. `GetPoolHistoryUseCase` still issues
+its snapshot reads in parallel; the transport turns that burst
+into a paced stream when a budget is configured.
+
+#### The limiter
+
+`RateLimiter` is pure — no I/O, no framework, no imports:
+
+- `acquire()` resolves once the caller may issue its request;
+- consecutive admissions are spaced by at least
+  `1000 / maxRequestsPerSecond` ms;
+- the gate serializes the **admission**, not the request, so
+  requests still overlap on the wire — only their *start* times
+  are paced;
+- a disabled limiter (`0` requests / second) resolves
+  immediately, so the default path is byte-for-byte the old one.
+
+#### What it costs
+
+On the free plan the app now waits between requests. The heaviest
+caller is `GetPoolHistoryUseCase`, which issues **two** requests
+per snapshot (a pinned `multicall` for the pool state plus a
+`getBlock` for the timestamp) — so a 30-snapshot chart is ~60
+requests ≈ 60 s on a 1 rps budget. Lower `numSnapshots` /
+`maxSnapshots` (or the day window) when running against a free
+endpoint.
+
+#### Tests
+
+- `app/core/test/providers/rate_limiter.test.ts` — **10** cases:
+  the disabled path, the first-request fast path, the 1 rps
+  spacing, the 2 rps spacing, concurrent callers being serialized
+  (not admitted together), and a caller that arrives after the
+  slot opened.
+- `app/core/test/providers/rpc_rate_limit.test.ts` — **12** cases:
+  the plan parser (`free` / `unlimited` / numbers / garbage) and
+  the provider behaviour (paced on the free plan, untouched on the
+  unlimited plan, one budget shared across the fallback list, the
+  budget applying to different methods).
 
 ---
 

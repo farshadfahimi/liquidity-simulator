@@ -17,13 +17,18 @@ export class NetworkProvider implements INetworkProvider {
 
   private rpcCache: Map<TChainId, IRpcProvider> = new Map();
 
+  private readonly maxRequestsPerSecond: number;
+
   constructor(
     registry: INetworkRegistry,
     initialChainId: TChainId,
+    opts?: { maxRequestsPerSecond?: number },
   ) {
     this.registry = registry;
 
     this.active = registry.get(initialChainId);
+
+    this.maxRequestsPerSecond = opts?.maxRequestsPerSecond ?? 0;
   }
 
   current(): TNetwork {
@@ -45,6 +50,8 @@ export class NetworkProvider implements INetworkProvider {
         ...(this.active.rpcHeaders
           ? { rpcHeaders: this.active.rpcHeaders }
           : {}),
+
+        maxRequestsPerSecond: this.maxRequestsPerSecond,
       });
 
       this.rpcCache.set(chainId, rpc);

@@ -18,6 +18,7 @@ import type {
   TReadContractParams,
   TTransactionReceipt,
 } from './rpc_provider.interface';
+import { RateLimiter } from '@core/shared/utils/rate_limiter.class';
 import type { TAddress } from '@core/shared/types';
 import type { THex } from '@core/shared/types';
 
@@ -28,6 +29,12 @@ import type { THex } from '@core/shared/types';
  * Phase 9 — wraps the chain's RPC list in viem's `fallback`
  * transport so transport-level failures (CORS, 5xx, timeout) on
  * one endpoint transparently try the next. See AGENT.md §6.17.
+ *
+ * Phase 12 — free-plan pacing. `maxRequestsPerSecond` is enforced
+ * in a single place: the `fetchFn` handed to viem's `http()`
+ * transport. Every request this provider makes (and every
+ * transport-level retry) waits for its slot, so no call site has
+ * to know whether the endpoint is a rate-limited free one.
  */
 export class RpcProvider implements IRpcProvider {
   readonly chainId: number;
@@ -53,6 +60,23 @@ export class RpcProvider implements IRpcProvider {
      * Defaults to `undefined` (no extra headers).
      */
     rpcHeaders?: Readonly<Record<string, string>>;
+
+    /**
+     * Outbound request budget, in requests per second.
+     *
+     * `0` / `undefined` (the default) means **unlimited** — the
+     * behaviour every paid / personal endpoint gets today.
+     * `1` paces the provider to one request per second, which is
+     * what free public endpoints require.
+     *
+     * The budget is enforced in ONE place — the `fetchFn` handed
+     * to viem's `http()` transport — so it covers every request
+     * this provider makes (`readContract`, `multicall`,
+     * `getBlock`, `getBlockNumber`, `getLogs`, …) plus the
+     * transport-level retries, without any call site knowing
+     * about it.
+     */
+    maxRequestsPerSecond?: number;
   }) {
     this.chainId = opts.chain.id;
 
@@ -68,8 +92,32 @@ export class RpcProvider implements IRpcProvider {
       ? { headers: { ...opts.rpcHeaders } }
       : undefined;
 
+    // Phase 12 — free-plan pacing. The limiter gates the
+    // transport's `fetch`, so every outbound HTTP request
+    // (including viem's own retries) waits for its slot. The
+    // same limiter instance is shared by every URL in the
+    // fallback list, because the limit belongs to *this
+    // provider*, not to one endpoint.
+    const limiter = new RateLimiter({
+      maxRequestsPerSecond: opts.maxRequestsPerSecond ?? 0,
+    });
+
+    const fetchFn = limiter.enabled
+      ? async (
+        input: string | URL | Request,
+        init?: RequestInit,
+      ): Promise<Response> => {
+        await limiter.acquire();
+
+        return globalThis.fetch(input, init);
+      }
+      : undefined;
+
     const transports = opts.rpcUrls.map(
-      (url) => http(url, fetchOptions ? { fetchOptions } : undefined),
+      (url) => http(url, {
+        ...(fetchOptions ? { fetchOptions } : {}),
+        ...(fetchFn ? { fetchFn } : {}),
+      }),
     );
 
     this.client = createPublicClient({

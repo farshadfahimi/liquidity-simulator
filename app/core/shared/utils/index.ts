@@ -14,3 +14,4 @@ export {
   normalizeTokenSymbol,
   isStablecoinSymbol,
 } from './stablecoin.util';
+export { RateLimiter } from './rate_limiter.class';

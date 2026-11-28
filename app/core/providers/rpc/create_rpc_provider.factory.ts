@@ -37,6 +37,19 @@ export interface ICreateRpcProviderOptions {
    * the bundled public RPCs need.
    */
   rpcHeaders?: Readonly<Record<string, string>>;
+
+  /**
+   * Outbound request budget, in requests per second.
+   *
+   * `0` / omitted → unlimited (the default, and what paid /
+   * personal endpoints get). `1` → one request per second, which
+   * is what free public endpoints allow.
+   *
+   * Threaded into {@link RpcProvider}, which enforces it on the
+   * transport's `fetch` — so it covers every method of the
+   * provider. See AGENT.md §6.24.
+   */
+  maxRequestsPerSecond?: number;
 }
 
 /**
@@ -65,5 +78,8 @@ export function createRpcProvider(
     chain: opts.chain,
     rpcUrls: urls,
     ...(opts.rpcHeaders ? { rpcHeaders: opts.rpcHeaders } : {}),
+    ...(opts.maxRequestsPerSecond !== undefined
+      ? { maxRequestsPerSecond: opts.maxRequestsPerSecond }
+      : {}),
   });
 }

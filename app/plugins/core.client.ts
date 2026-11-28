@@ -57,6 +57,7 @@ import { createUniswapV3Adapter } from '@core/adapters/uniswap/v3';
 import { createShadowAdapter } from '@core/adapters/shadow';
 import type { IProtocolAdapter } from '@core/adapters/protocol_adapter.interface';
 import { createMarketDataProvider } from '@core/providers/market';
+import { parseMaxRequestsPerSecond } from '@core/providers/rpc';
 import type { TNetwork } from '@core/shared/types';
 
 export default defineNuxtPlugin(() => {
@@ -136,8 +137,29 @@ export default defineNuxtPlugin(() => {
 
   // -----------------------------------------------------------------
   // [2] Network provider — starts on Ethereum mainnet.
+  //
+  // The RPC request budget is read once, here, from the runtime
+  // config (`NUXT_PUBLIC_RPC_MAX_REQUESTS_PER_SECOND`). `free`
+  // → one request per second, which is what free public RPC
+  // endpoints allow; a number → that many requests per second;
+  // unset → unlimited (the default, and what paid / personal
+  // endpoints get).
+  //
+  // The budget is enforced inside the provider's transport, so it
+  // applies to every RPC call the app makes — no call site has
+  // to know about it. See AGENT.md §6.24.
   // -----------------------------------------------------------------
-  const network = createNetworkProvider({ registry, chainId: ethereum.id });
+  const runtimeConfig = useRuntimeConfig();
+
+  const maxRequestsPerSecond = parseMaxRequestsPerSecond(
+    runtimeConfig.public.rpcMaxRequestsPerSecond as string | number | undefined,
+  );
+
+  const network = createNetworkProvider({
+    registry,
+    chainId: ethereum.id,
+    maxRequestsPerSecond,
+  });
 
   // -----------------------------------------------------------------
   // [3] Adapter registry — every chain × adapter pair the app

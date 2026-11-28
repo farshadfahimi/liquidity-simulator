@@ -368,6 +368,31 @@ Only RPC provider uses viem.
 
 ---
 
+### RPC Request Budget
+
+Free public RPC endpoints accept about **one request per second**;
+paid and personal endpoints are effectively unlimited. The app can't
+probe an endpoint to find out which it is, so the budget is
+configuration — one environment variable, read once at boot:
+
+```
+NUXT_PUBLIC_RPC_MAX_REQUESTS_PER_SECOND=free
+```
+
+| value                         | requests / second                     |
+| ----------------------------- | ------------------------------------- |
+| unset / empty                 | unlimited (default)                   |
+| `free` / `public`             | 1                                     |
+| `unlimited` / `paid` / `off` | unlimited                             |
+| a positive number             | that many                             |
+
+The budget is enforced in **one** place — the RPC provider's
+transport — so it covers every RPC call the app makes (and the
+provider's retries), no matter which use case or adapter issues
+it. See AGENT.md §6.24.
+
+---
+
 ### Recommendation Flow
 ```
 Pool
